@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api } from "@/lib/api";
@@ -58,15 +59,25 @@ const CHANGE_META = {
   changed: { label: "变更", tone: "bg-amber-100 text-amber-700", icon: ArrowRightIcon },
 } as const;
 
+const ASSET_TYPE_LABEL: Record<string, string> = {
+  root_domain: "根域名",
+  subdomain: "子域名",
+  ip: "IP",
+  app: "应用",
+  third_party: "第三方",
+  service: "服务",
+  endpoint: "接口",
+};
+
 const ASSET_TYPES = [
   { value: "all", label: "全部类型" },
-  { value: "root_domain", label: "根域名" },
-  { value: "subdomain", label: "子域名" },
-  { value: "ip", label: "IP" },
-  { value: "app", label: "应用" },
-  { value: "third_party", label: "第三方" },
-  { value: "service", label: "服务" },
-  { value: "endpoint", label: "接口" },
+  ...Object.entries(ASSET_TYPE_LABEL).map(([value, label]) => ({ value, label })),
+];
+
+const TIME_SCOPES = [
+  { value: "all", label: "全部时间" },
+  { value: "today", label: "今日" },
+  { value: "7d", label: "近 7 天" },
 ];
 
 const PAGE_SIZE = 20;
@@ -84,6 +95,7 @@ const FIELD_LABELS: Record<string, string> = {
   domain: "域名",
   root_domain: "根域名",
   ip: "IP",
+  c_segment: "C 段",
   port: "端口",
   url: "URL",
   evidence_url: "佐证 URL",
@@ -92,29 +104,369 @@ const FIELD_LABELS: Record<string, string> = {
   status_code: "状态码",
   content_length: "响应长度",
   page_title: "页面标题",
-  technologies: "技术栈",
+  technologies: "指纹 / 技术栈",
   favicon_mmh3: "图标指纹",
   open_ports: "开放端口",
   record_type: "解析类型",
   record_value: "解析记录",
+  bound_domains: "绑定域名",
   bundle_id: "包名",
   app_name: "应用名称",
   category: "分类",
+  app_description: "应用描述",
+  app_icp: "应用备案",
   icp: "备案",
+  method: "请求方法",
+  params: "接口参数",
   company_id: "归属企业",
 };
 
-function intervalLabel(minutes: number) {
-  return INTERVAL_OPTIONS.find((item) => item.value === minutes)?.label ?? `每 ${Math.round(minutes / 60)} 小时`;
+const ATTR_ORDER = [
+  "url",
+  "method",
+  "domain",
+  "root_domain",
+  "ip",
+  "port",
+  "c_segment",
+  "service_name",
+  "service_type",
+  "status_code",
+  "page_title",
+  "content_length",
+  "technologies",
+  "favicon_mmh3",
+  "open_ports",
+  "params",
+  "record_type",
+  "record_value",
+  "bound_domains",
+  "evidence_url",
+  "app_name",
+  "bundle_id",
+  "category",
+  "app_description",
+  "app_icp",
+  "icp",
+  "company_id",
+];
+
+type Attrs = Record<string, unknown>;
+type FieldDiff = { field: string; before?: unknown; after?: unknown };
+
+function asRecord(value: unknown): Attrs | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Attrs) : undefined;
 }
 
-function changedFields(change: MonitorChange): string[] {
-  const list = (change.detail as { changes?: Array<{ field?: string }> } | undefined)?.changes;
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((item) => item.field)
-    .filter((field): field is string => !!field)
-    .map((field) => FIELD_LABELS[field] ?? field);
+function isEmptyValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (typeof value === "number") return value === 0;
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (isEmptyValue(a) && isEmptyValue(b)) return true;
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function changeAttrs(change: MonitorChange): { before?: Attrs; after?: Attrs } {
+  const detail = change.detail;
+  return { before: asRecord(detail?.before), after: asRecord(detail?.after) };
+}
+
+function changeDiffs(change: MonitorChange): FieldDiff[] {
+  const detail = change.detail ?? {};
+  if (Array.isArray(detail.changes)) {
+    const parsed = detail.changes
+      .map((item) => asRecord(item))
+      .filter((item): item is Attrs => !!item && typeof item.field === "string")
+      .map((item) => ({ field: String(item.field), before: item.before, after: item.after }));
+    if (parsed.length > 0) return parsed;
+  }
+  const before = asRecord(detail.before);
+  const after = asRecord(detail.after);
+  if (before && after) {
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort((a, b) => {
+      const ia = ATTR_ORDER.indexOf(a);
+      const ib = ATTR_ORDER.indexOf(b);
+      return (ia < 0 ? ATTR_ORDER.length : ia) - (ib < 0 ? ATTR_ORDER.length : ib) || a.localeCompare(b);
+    });
+    return keys
+      .filter((key) => key !== "company_id" && !sameValue(before[key], after[key]))
+      .map((key) => ({ field: key, before: before[key], after: after[key] }));
+  }
+  // 旧版变更记录把字段级 diff 直接写在 detail 顶层：{ status_code: { before, after } }
+  const legacy: FieldDiff[] = [];
+  for (const [key, raw] of Object.entries(detail)) {
+    if (key === "before" || key === "after" || key === "changes") continue;
+    const rec = asRecord(raw);
+    if (rec && ("before" in rec || "after" in rec)) {
+      legacy.push({ field: key, before: rec.before, after: rec.after });
+    }
+  }
+  return legacy;
+}
+
+function arrayItems(field: string, value: unknown[]): string[] {
+  if (field === "open_ports") {
+    return value.map((item) => {
+      const rec = asRecord(item);
+      if (!rec) return String(item);
+      const port = rec.port;
+      const service = rec.service;
+      return service ? `${String(port ?? "?")}/${String(service)}` : String(port ?? "?");
+    });
+  }
+  if (field === "params") {
+    return value.map((item) => {
+      const rec = asRecord(item);
+      if (!rec) return String(item);
+      const name = rec.name;
+      const location = rec.location;
+      return name ? `${String(name)}${location ? `(${String(location)})` : ""}` : JSON.stringify(rec);
+    });
+  }
+  return value.map((item) => (item && typeof item === "object" ? JSON.stringify(item) : String(item)));
+}
+
+function briefValue(field: string, value: unknown): string {
+  if (isEmptyValue(value)) return "空";
+  let text: string;
+  if (Array.isArray(value)) {
+    const items = arrayItems(field, value);
+    text = items.slice(0, 4).join(", ") + (items.length > 4 ? ` 等 ${items.length} 项` : "");
+  } else if (typeof value === "object") {
+    text = JSON.stringify(value);
+  } else {
+    text = String(value);
+  }
+  return text.length > 48 ? `${text.slice(0, 48)}…` : text;
+}
+
+function attrEntries(attrs: Attrs | undefined): Array<[string, unknown]> {
+  if (!attrs) return [];
+  const out: Array<[string, unknown]> = [];
+  const seen = new Set<string>();
+  for (const key of ATTR_ORDER) {
+    if (key === "company_id") continue;
+    seen.add(key);
+    if (!isEmptyValue(attrs[key])) out.push([key, attrs[key]]);
+  }
+  for (const [key, value] of Object.entries(attrs)) {
+    if (seen.has(key) || isEmptyValue(value)) continue;
+    out.push([key, value]);
+  }
+  return out;
+}
+
+function assetSummary(attrs: Attrs | undefined, label: string): string {
+  if (!attrs) return "";
+  const parts: string[] = [];
+  if (!isEmptyValue(attrs.status_code)) parts.push(`状态码 ${String(attrs.status_code)}`);
+  if (!isEmptyValue(attrs.page_title)) parts.push(`标题 ${String(attrs.page_title)}`);
+  if (Array.isArray(attrs.technologies) && attrs.technologies.length > 0) {
+    parts.push(`指纹 ${attrs.technologies.slice(0, 3).join("/")}`);
+  }
+  if (!isEmptyValue(attrs.ip) && !label.includes(String(attrs.ip))) parts.push(`IP ${String(attrs.ip)}`);
+  if (!isEmptyValue(attrs.open_ports) && Array.isArray(attrs.open_ports)) {
+    parts.push(`端口 ${arrayItems("open_ports", attrs.open_ports).slice(0, 4).join("/")}`);
+  }
+  if (!isEmptyValue(attrs.port) && isEmptyValue(attrs.open_ports)) parts.push(`端口 ${String(attrs.port)}`);
+  if (!isEmptyValue(attrs.method)) parts.push(`方法 ${String(attrs.method)}`);
+  if (!isEmptyValue(attrs.params) && Array.isArray(attrs.params)) {
+    parts.push(`参数 ${arrayItems("params", attrs.params).slice(0, 4).join(", ")}`);
+  }
+  if (!isEmptyValue(attrs.record_type) || !isEmptyValue(attrs.record_value)) {
+    const recordValue = Array.isArray(attrs.record_value) ? attrs.record_value : [attrs.record_value];
+    parts.push(`${String(attrs.record_type ?? "解析")} ${recordValue.map(String).join(",")}`);
+  }
+  if (!isEmptyValue(attrs.bundle_id)) parts.push(`包名 ${String(attrs.bundle_id)}`);
+  if (!isEmptyValue(attrs.category)) parts.push(`分类 ${String(attrs.category)}`);
+  if (!isEmptyValue(attrs.evidence_url)) parts.push("含佐证链接");
+  return parts.slice(0, 4).join(" · ");
+}
+
+function changedSummary(change: MonitorChange): string {
+  const diffs = changeDiffs(change);
+  if (diffs.length === 0) return "";
+  const parts = diffs.slice(0, 2).map((item) => {
+    const label = FIELD_LABELS[item.field] ?? item.field;
+    return `${label} ${briefValue(item.field, item.before)} → ${briefValue(item.field, item.after)}`;
+  });
+  return parts.join("；") + (diffs.length > 2 ? ` 等 ${diffs.length} 项` : "");
+}
+
+function ValueView({ field, value, compact = false }: { field: string; value: unknown; compact?: boolean }) {
+  if (isEmptyValue(value)) return <span className="text-muted-foreground">—</span>;
+  if (Array.isArray(value)) {
+    const items = arrayItems(field, value);
+    const shown = compact ? items.slice(0, 4) : items;
+    return (
+      <span className="inline-flex flex-wrap gap-1">
+        {shown.map((text, index) => (
+          <span key={index} className="max-w-full break-all rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+            {text}
+          </span>
+        ))}
+        {compact && items.length > shown.length && (
+          <span className="text-[11px] text-muted-foreground">+{items.length - shown.length}</span>
+        )}
+      </span>
+    );
+  }
+  if (typeof value === "object") {
+    return <span className="font-mono text-xs break-all">{JSON.stringify(value)}</span>;
+  }
+  if (field === "url" || field === "evidence_url") {
+    const href = String(value);
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(event) => event.stopPropagation()}
+        className="font-mono text-xs break-all text-primary underline-offset-2 hover:underline"
+      >
+        {href}
+      </a>
+    );
+  }
+  if (field === "status_code") {
+    const code = Number(value);
+    const tone =
+      code >= 500
+        ? "bg-red-100 text-red-700"
+        : code >= 400
+          ? "bg-amber-100 text-amber-700"
+          : code >= 300
+            ? "bg-sky-100 text-sky-700"
+            : "bg-emerald-100 text-emerald-700";
+    return <span className={cn("inline-flex rounded px-1.5 py-0.5 font-mono text-[11px]", tone)}>{code}</span>;
+  }
+  if (field === "method") {
+    return (
+      <span className="inline-flex rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
+        {String(value)}
+      </span>
+    );
+  }
+  const mono = ["domain", "root_domain", "ip", "c_segment", "port", "favicon_mmh3"].includes(field);
+  return <span className={cn("break-all", mono ? "font-mono text-xs" : "text-sm")}>{String(value)}</span>;
+}
+
+function AttrGrid({ attrs }: { attrs: Attrs | undefined }) {
+  const entries = attrEntries(attrs);
+  if (entries.length === 0) {
+    return (
+      <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">暂无可展示的属性详情</div>
+    );
+  }
+  const wideKeys = new Set(["url", "evidence_url", "bound_domains", "params", "technologies"]);
+  return (
+    <div className="grid gap-1.5 sm:grid-cols-2">
+      {entries.map(([key, value]) => (
+        <div
+          key={key}
+          className={cn(
+            "flex min-w-0 flex-col gap-0.5 rounded-md border px-3 py-2",
+            wideKeys.has(key) && "sm:col-span-2",
+          )}
+        >
+          <span className="text-[11px] text-muted-foreground">{FIELD_LABELS[key] ?? key}</span>
+          <ValueView field={key} value={value} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChangeDetailBody({ change }: { change: MonitorChange }) {
+  const meta = CHANGE_META[change.change_type];
+  const Icon = meta.icon;
+  const { before, after } = changeAttrs(change);
+  const diffs = change.change_type === "changed" ? changeDiffs(change) : [];
+  const attrs = change.change_type === "gone" ? before : after;
+  const attrsTitle = change.change_type === "gone" ? "消失前属性" : "变更后完整属性";
+  const hasAttrs = attrEntries(attrs).length > 0;
+
+  return (
+    <>
+      <SheetHeader className="gap-2 border-b pr-12">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs", meta.tone)}>
+            <Icon className="size-3" />
+            {meta.label}
+          </span>
+          <Badge variant="outline">{ASSET_TYPE_LABEL[change.asset_type] ?? change.asset_type}</Badge>
+          {change.company ? <Badge variant="secondary">{change.company}</Badge> : null}
+        </div>
+        <SheetTitle className="font-mono text-sm break-all">{change.label}</SheetTitle>
+        <SheetDescription>
+          批次 #{change.run_id} · 资产 #{change.asset_id} · {formatTime(change.created_at)}
+        </SheetDescription>
+      </SheetHeader>
+
+      <div className="flex flex-col gap-5 px-4 pb-6">
+        {change.change_type === "changed" && (
+          <section className="flex flex-col gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">
+              字段变更{diffs.length > 0 ? `（${diffs.length} 项）` : ""}
+            </h3>
+            {diffs.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                {diffs.map((diff) => (
+                  <div key={diff.field} className="rounded-md border p-3">
+                    <div className="mb-1.5 text-xs font-medium">{FIELD_LABELS[diff.field] ?? diff.field}</div>
+                    <div className="grid gap-1.5 sm:grid-cols-2">
+                      <div className="min-w-0 rounded bg-red-50 px-2 py-1.5">
+                        <div className="mb-0.5 text-[10px] text-red-600">变更前</div>
+                        <ValueView field={diff.field} value={diff.before} />
+                      </div>
+                      <div className="min-w-0 rounded bg-emerald-50 px-2 py-1.5">
+                        <div className="mb-0.5 text-[10px] text-emerald-700">变更后</div>
+                        <ValueView field={diff.field} value={diff.after} />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                该记录来自旧版本快照，未保存字段级差异；可在资产页查看当前属性。
+              </div>
+            )}
+          </section>
+        )}
+
+        {change.change_type === "changed" ? (
+          hasAttrs && (
+            <section className="flex flex-col gap-2">
+              <h3 className="text-xs font-medium text-muted-foreground">{attrsTitle}</h3>
+              <AttrGrid attrs={attrs} />
+            </section>
+          )
+        ) : hasAttrs ? (
+          <section className="flex flex-col gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">
+              {change.change_type === "gone" ? "消失前属性" : "新增资产详情"}
+            </h3>
+            <AttrGrid attrs={attrs} />
+          </section>
+        ) : (
+          <div className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+            该记录来自旧版本快照，未保存资产属性详情；可在资产页查看当前属性。
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function intervalLabel(minutes: number) {
+  return INTERVAL_OPTIONS.find((item) => item.value === minutes)?.label ?? `每 ${Math.round(minutes / 60)} 小时`;
 }
 
 function formatTime(value?: string) {
@@ -141,11 +493,13 @@ export default function MonitorPage() {
   const [changesLoading, setChangesLoading] = React.useState(false);
   const [snapshotting, setSnapshotting] = React.useState(false);
   const [runID, setRunID] = React.useState(0);
+  const [timeScope, setTimeScope] = React.useState("all");
   const [changeType, setChangeType] = React.useState("all");
   const [assetType, setAssetType] = React.useState("all");
   const [companyID, setCompanyID] = React.useState(0);
   const [query, setQuery] = React.useState("");
   const [page, setPage] = React.useState(0);
+  const [detailChange, setDetailChange] = React.useState<MonitorChange | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<MonitorRun | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
@@ -189,8 +543,20 @@ export default function MonitorPage() {
   const loadChanges = React.useCallback(async () => {
     setChangesLoading(true);
     try {
+      const allRuns = runID === 0;
+      let since: string | undefined;
+      if (allRuns && timeScope === "today") {
+        // 与后端 Overview 的「今日」一致：按东八区自然日切分。
+        const dayMs = 86400_000;
+        const offsetMs = 8 * 3600_000;
+        since = new Date(Math.floor((Date.now() + offsetMs) / dayMs) * dayMs - offsetMs).toISOString();
+      } else if (allRuns && timeScope === "7d") {
+        since = new Date(Date.now() - 7 * 86400_000).toISOString();
+      }
       const result = await api.monitorChanges({
         run_id: runID || undefined,
+        all_runs: allRuns ? true : undefined,
+        since,
         change_type: changeType,
         asset_type: assetType,
         company_id: companyID || undefined,
@@ -205,7 +571,7 @@ export default function MonitorPage() {
     } finally {
       setChangesLoading(false);
     }
-  }, [runID, changeType, assetType, companyID, query, page]);
+  }, [runID, timeScope, changeType, assetType, companyID, query, page]);
 
   React.useEffect(() => {
     void loadBase();
@@ -226,6 +592,7 @@ export default function MonitorPage() {
       const run = await api.monitorSnapshot();
       toast.success(`快照 #${run.id} 已完成：新增 ${run.new_count} / 消失 ${run.gone_count} / 变更 ${run.changed_count}`);
       setRunID(run.id);
+      setTimeScope("all");
       setPage(0);
       await loadBase();
     } catch {
@@ -245,6 +612,7 @@ export default function MonitorPage() {
       else toast.success(`已删除快照批次 #${id}`);
       if (runID === id) {
         setRunID(0);
+        setTimeScope("all");
         setPage(0);
       }
       await loadBase();
@@ -340,9 +708,29 @@ export default function MonitorPage() {
     }
   };
 
+  const applyQuickFilter = (opts: { type?: string; scope?: string; assetType?: string }) => {
+    setRunID(0);
+    if (opts.scope !== undefined) setTimeScope(opts.scope);
+    if (opts.type !== undefined) setChangeType(opts.type);
+    if (opts.assetType !== undefined) setAssetType(opts.assetType);
+    setPage(0);
+  };
+
   const totalPages = Math.max(1, Math.ceil(totalChanges / PAGE_SIZE));
   const latest = overview?.latest_run;
   const maxTrend = Math.max(1, ...trend.map((p) => p.new + p.gone + p.changed));
+  const today = overview?.today;
+  const todayNew = today?.new ?? 0;
+  const todayNewByType = Object.entries(overview?.today_new_by_type ?? {})
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1]);
+  const last7d = overview?.last_7d;
+  const filterHint = [
+    runID ? `批次 #${runID}` : timeScope === "today" ? "今日" : timeScope === "7d" ? "近 7 天" : "全部批次",
+    changeType !== "all" ? CHANGE_META[changeType as keyof typeof CHANGE_META]?.label : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="flex min-h-0 flex-col gap-4">
@@ -350,7 +738,7 @@ export default function MonitorPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">监控中心</h1>
           <p className="text-sm text-muted-foreground">
-            按批次对比资产指纹，持续跟踪新增、消失与变更。
+            按批次对比资产指纹，持续跟踪新增、消失与变更；点击任意记录查看 URL、端口、接口、IP 与指纹详情。
             {latest ? ` 最近快照 ${formatTime(latest.finished_at ?? latest.started_at)}` : ""}
           </p>
         </div>
@@ -369,36 +757,119 @@ export default function MonitorPage() {
         <Card className="gap-1 p-4">
           <div className="text-sm text-muted-foreground">资产总量</div>
           <div className="text-2xl font-semibold tabular-nums">{overview?.asset_total ?? "—"}</div>
-          <div className="text-xs text-muted-foreground">共 {overview?.company_total ?? 0} 家企业</div>
-        </Card>
-        <Card className="gap-1 p-4">
-          <div className="text-sm text-muted-foreground">快照批次</div>
-          <div className="text-2xl font-semibold tabular-nums">{overview?.runs_total ?? "—"}</div>
+          <div className="text-xs text-muted-foreground">
+            共 {overview?.company_total ?? 0} 家企业 · {overview?.runs_total ?? 0} 批快照
+          </div>
           <div className="text-xs text-muted-foreground">
             {latest ? `最近一批耗时 ${formatDuration(latest.duration_ms)}` : "尚无快照"}
           </div>
         </Card>
+
         <Card className="gap-1 p-4">
-          <div className="text-sm text-muted-foreground">近 24h 变更</div>
-          <div className="text-2xl font-semibold tabular-nums">
-            {(overview?.last_24h.new ?? 0) + (overview?.last_24h.gone ?? 0) + (overview?.last_24h.changed ?? 0)}
+          <div className="flex items-center justify-between">
+            <span className="text-sm text-muted-foreground">今日新增</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              onClick={() => applyQuickFilter({ type: "new", scope: "today", assetType: "all" })}
+            >
+              查看明细
+            </Button>
           </div>
-          <div className="flex gap-2 text-xs text-muted-foreground">
-            <span className="text-emerald-600">新增 {overview?.last_24h.new ?? 0}</span>
-            <span>消失 {overview?.last_24h.gone ?? 0}</span>
-            <span className="text-amber-600">变更 {overview?.last_24h.changed ?? 0}</span>
+          <div className="flex items-baseline gap-2">
+            <button
+              type="button"
+              onClick={() => applyQuickFilter({ type: "new", scope: "today", assetType: "all" })}
+              className="text-2xl font-semibold tabular-nums text-emerald-600 hover:underline"
+            >
+              {overview ? todayNew : "—"}
+            </button>
+            <span className="text-xs text-muted-foreground">个资产</span>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {todayNewByType.length > 0 ? (
+              todayNewByType.map(([type, count]) => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => applyQuickFilter({ type: "new", scope: "today", assetType: type })}
+                  className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700 hover:bg-emerald-100"
+                >
+                  {ASSET_TYPE_LABEL[type] ?? type} {count}
+                </button>
+              ))
+            ) : (
+              <span className="text-xs text-muted-foreground">今日暂无新增资产</span>
+            )}
           </div>
         </Card>
+
         <Card className="gap-1 p-4">
-          <div className="text-sm text-muted-foreground">近 7 天变更</div>
-          <div className="text-2xl font-semibold tabular-nums">
-            {(overview?.last_7d.new ?? 0) + (overview?.last_7d.gone ?? 0) + (overview?.last_7d.changed ?? 0)}
+          <div className="flex items-center justify-between">
+            <span className="text-sm text-muted-foreground">今日变更与消失</span>
+            <span className="text-[11px] text-muted-foreground">点击筛选</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => applyQuickFilter({ type: "changed", scope: "today", assetType: "all" })}
+              className="rounded-md border px-2.5 py-1.5 text-left hover:bg-muted/50"
+            >
+              <div className="text-xs text-muted-foreground">变更</div>
+              <div className="text-xl font-semibold tabular-nums text-amber-600">{overview ? today?.changed ?? 0 : "—"}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickFilter({ type: "gone", scope: "today", assetType: "all" })}
+              className="rounded-md border px-2.5 py-1.5 text-left hover:bg-muted/50"
+            >
+              <div className="text-xs text-muted-foreground">消失</div>
+              <div className="text-xl font-semibold tabular-nums text-slate-600">{overview ? today?.gone ?? 0 : "—"}</div>
+            </button>
           </div>
           <div className="flex gap-2 text-xs text-muted-foreground">
-            <span className="text-emerald-600">新增 {overview?.last_7d.new ?? 0}</span>
-            <span>消失 {overview?.last_7d.gone ?? 0}</span>
-            <span className="text-amber-600">变更 {overview?.last_7d.changed ?? 0}</span>
+            <span>近 24h 新增 {overview?.last_24h.new ?? 0}</span>
+            <span>变更 {overview?.last_24h.changed ?? 0}</span>
+            <span>消失 {overview?.last_24h.gone ?? 0}</span>
           </div>
+        </Card>
+
+        <Card className="gap-1 p-4">
+          <div className="text-sm text-muted-foreground">近 7 天变更</div>
+          <div className="flex items-end justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => applyQuickFilter({ type: "new", scope: "7d", assetType: "all" })}
+              className="flex flex-col items-start rounded px-1 py-0.5 hover:bg-muted/50"
+            >
+              <span className="text-xl font-semibold tabular-nums text-emerald-600">
+                {overview ? last7d?.new ?? 0 : "—"}
+              </span>
+              <span className="text-xs text-muted-foreground">新增</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickFilter({ type: "changed", scope: "7d", assetType: "all" })}
+              className="flex flex-col items-start rounded px-1 py-0.5 hover:bg-muted/50"
+            >
+              <span className="text-xl font-semibold tabular-nums text-amber-600">
+                {overview ? last7d?.changed ?? 0 : "—"}
+              </span>
+              <span className="text-xs text-muted-foreground">变更</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickFilter({ type: "gone", scope: "7d", assetType: "all" })}
+              className="flex flex-col items-start rounded px-1 py-0.5 hover:bg-muted/50"
+            >
+              <span className="text-xl font-semibold tabular-nums text-slate-600">
+                {overview ? last7d?.gone ?? 0 : "—"}
+              </span>
+              <span className="text-xs text-muted-foreground">消失</span>
+            </button>
+          </div>
+          <div className="text-xs text-muted-foreground">合计 {overview ? (last7d?.new ?? 0) + (last7d?.gone ?? 0) + (last7d?.changed ?? 0) : "—"} 条</div>
         </Card>
       </div>
 
@@ -582,6 +1053,7 @@ export default function MonitorPage() {
               type="button"
               onClick={() => {
                 setRunID(0);
+                setTimeScope("all");
                 setPage(0);
               }}
               className={cn(
@@ -590,7 +1062,7 @@ export default function MonitorPage() {
               )}
             >
               <span>全部批次</span>
-              <span className="text-xs text-muted-foreground">聚合视图</span>
+              <span className="text-xs text-muted-foreground">跨批次聚合</span>
             </button>
             {runs.map((run) => (
               <div key={run.id} className={cn("group relative border-b", runID === run.id && "bg-muted/60")}>
@@ -598,6 +1070,7 @@ export default function MonitorPage() {
                   type="button"
                   onClick={() => {
                     setRunID(run.id);
+                    setTimeScope("all");
                     setPage(0);
                   }}
                   className="flex w-full flex-col gap-1 px-4 py-3 pr-10 text-left hover:bg-muted/50"
@@ -637,9 +1110,29 @@ export default function MonitorPage() {
             <div className="mr-auto text-sm font-medium">
               资产变更
               <span className="ml-2 text-xs font-normal text-muted-foreground">
-                {totalChanges} 条{runID ? ` · 批次 #${runID}` : ""}
+                {totalChanges} 条 · {filterHint}
               </span>
             </div>
+            <Select
+              value={timeScope}
+              onValueChange={(value) => {
+                setRunID(0);
+                setTimeScope(value);
+                setPage(0);
+              }}
+              disabled={runID > 0}
+            >
+              <SelectTrigger className="w-[110px]" size="sm">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TIME_SCOPES.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select
               value={changeType}
               onValueChange={(value) => {
@@ -709,20 +1202,32 @@ export default function MonitorPage() {
             <Table>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
-                  <TableHead className="w-24">类型</TableHead>
+                  <TableHead className="w-20">变更</TableHead>
                   <TableHead>资产</TableHead>
-                  <TableHead className="w-36">企业</TableHead>
-                  <TableHead className="w-20">批次</TableHead>
-                  <TableHead className="w-44 text-right">时间</TableHead>
+                  <TableHead className="w-32">企业</TableHead>
+                  <TableHead className="w-16">批次</TableHead>
+                  <TableHead className="w-40 text-right">时间</TableHead>
+                  <TableHead className="w-8" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {changes.map((change) => {
                   const meta = CHANGE_META[change.change_type];
                   const Icon = meta.icon;
-                  const fields = changedFields(change);
+                  const { before, after } = changeAttrs(change);
+                  const summary =
+                    change.change_type === "changed"
+                      ? changedSummary(change)
+                      : assetSummary(change.change_type === "gone" ? before : after, change.label);
                   return (
-                    <TableRow key={change.id}>
+                    <TableRow
+                      key={change.id}
+                      onClick={() => setDetailChange(change)}
+                      className={cn(
+                        "cursor-pointer align-top",
+                        detailChange?.id === change.id && "bg-muted/60",
+                      )}
+                    >
                       <TableCell>
                         <span className={cn("inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs", meta.tone)}>
                           <Icon className="size-3" />
@@ -730,13 +1235,21 @@ export default function MonitorPage() {
                         </span>
                       </TableCell>
                       <TableCell>
-                        <div className="flex flex-col">
-                          <span className="font-mono text-xs">{change.label}</span>
-                          <span className="text-[11px] text-muted-foreground">{change.asset_type}</span>
-                          {fields.length > 0 && (
-                            <span className="text-[11px] text-amber-700">
-                              字段：{fields.slice(0, 3).join("、")}
-                              {fields.length > 3 ? ` 等 ${fields.length} 项` : ""}
+                        <div className="flex flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className="text-[10px]">
+                              {ASSET_TYPE_LABEL[change.asset_type] ?? change.asset_type}
+                            </Badge>
+                            <span className="font-mono text-xs break-all">{change.label}</span>
+                          </div>
+                          {summary && (
+                            <span
+                              className={cn(
+                                "text-[11px] break-all",
+                                change.change_type === "changed" ? "text-amber-700" : "text-muted-foreground",
+                              )}
+                            >
+                              {summary}
                             </span>
                           )}
                         </div>
@@ -746,12 +1259,15 @@ export default function MonitorPage() {
                       <TableCell className="text-right text-xs text-muted-foreground">
                         {formatTime(change.created_at)}
                       </TableCell>
+                      <TableCell className="pr-2 text-right text-muted-foreground">
+                        <ChevronRightIcon className="size-4" />
+                      </TableCell>
                     </TableRow>
                   );
                 })}
                 {!changesLoading && changes.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={5} className="h-32 text-center text-sm text-muted-foreground">
+                    <TableCell colSpan={6} className="h-32 text-center text-sm text-muted-foreground">
                       该条件下没有变更记录
                     </TableCell>
                   </TableRow>
@@ -787,6 +1303,17 @@ export default function MonitorPage() {
           </div>
         </Card>
       </div>
+
+      <Sheet
+        open={!!detailChange}
+        onOpenChange={(open) => {
+          if (!open) setDetailChange(null);
+        }}
+      >
+        <SheetContent side="right" className="w-full overflow-y-auto sm:max-w-xl">
+          {detailChange && <ChangeDetailBody change={detailChange} />}
+        </SheetContent>
+      </Sheet>
 
       <AlertDialog
         open={!!deleteTarget}

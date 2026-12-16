@@ -528,6 +528,8 @@ export interface MonitorOverview {
   company_total: number;
   runs_total: number;
   latest_run?: MonitorRun;
+  today: MonitorChangeCounts;
+  today_new_by_type: Record<string, number>;
   last_24h: MonitorChangeCounts;
   last_7d: MonitorChangeCounts;
 }
@@ -541,6 +543,9 @@ export interface MonitorTrendPoint {
 
 export interface MonitorChangeQuery {
   run_id?: number;
+  all_runs?: boolean;
+  since?: string;
+  until?: string;
   company_id?: number;
   change_type?: string;
   asset_type?: string;

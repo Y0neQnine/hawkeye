@@ -57,8 +57,8 @@ const mockMonitorRuns: MonitorRun[] = [
     trigger: "schedule",
     source: "acme.com",
     baseline: false,
-    started_at: monitorISO(2),
-    finished_at: monitorISO(1.98),
+    started_at: monitorISO(0.55),
+    finished_at: monitorISO(0.53),
     duration_ms: 74000,
     asset_total: 238,
     new_count: 3,
@@ -116,7 +116,44 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "beta.acme.com",
-    created_at: monitorISO(1.98),
+    detail: {
+      after: {
+        domain: "beta.acme.com",
+        root_domain: "acme.com",
+        ip: "203.0.113.88",
+        record_type: "A",
+        record_value: ["203.0.113.88"],
+        open_ports: [{ port: 443, service: "https" }],
+        technologies: ["Nginx"],
+      },
+    },
+    created_at: monitorISO(0.53),
+  },
+  {
+    id: 42,
+    run_id: 14,
+    asset_id: 30,
+    change_type: "new",
+    asset_type: "service",
+    company_id: 1,
+    company: "Acme Corp",
+    label: "https://pay.acme.com",
+    detail: {
+      after: {
+        url: "https://pay.acme.com",
+        domain: "pay.acme.com",
+        root_domain: "acme.com",
+        ip: "203.0.113.90",
+        service_type: "http",
+        service_name: "https",
+        status_code: 200,
+        content_length: 48213,
+        page_title: "Acme 支付中心",
+        technologies: ["Nginx", "Vue", "Spring Boot"],
+        favicon_mmh3: "-1580860059",
+      },
+    },
+    created_at: monitorISO(0.53),
   },
   {
     id: 40,
@@ -127,8 +164,29 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "10.10.10.20:8080",
-    detail: { status_code: { before: 200, after: 403 } },
-    created_at: monitorISO(1.98),
+    detail: {
+      before: {
+        ip: "10.10.10.20",
+        port: 8080,
+        service_name: "http-proxy",
+        service_type: "other",
+        status_code: 200,
+        content_length: 18220,
+        page_title: "内部管理后台",
+        technologies: ["Nginx", "Vue"],
+      },
+      after: {
+        ip: "10.10.10.20",
+        port: 8080,
+        service_name: "http-proxy",
+        service_type: "other",
+        status_code: 403,
+        content_length: 512,
+        page_title: "内部管理后台",
+        technologies: ["Nginx", "Vue", "OpenResty"],
+      },
+    },
+    created_at: monitorISO(0.53),
   },
   {
     id: 39,
@@ -139,7 +197,17 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "old-admin.acme.com",
-    created_at: monitorISO(1.98),
+    detail: {
+      before: {
+        domain: "old-admin.acme.com",
+        root_domain: "acme.com",
+        ip: "203.0.113.55",
+        record_type: "A",
+        record_value: ["203.0.113.55"],
+        technologies: ["Nginx"],
+      },
+    },
+    created_at: monitorISO(0.53),
   },
   {
     id: 38,
@@ -150,8 +218,30 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "GET https://www.acme.com/api/v1/profile",
-    detail: { title: { before: "个人中心", after: "会员中心" } },
-    created_at: monitorISO(1.98),
+    detail: {
+      before: {
+        url: "https://www.acme.com/api/v1/profile",
+        method: "GET",
+        domain: "www.acme.com",
+        root_domain: "acme.com",
+        status_code: 200,
+        page_title: "个人中心",
+        params: [{ name: "uid", location: "query" }],
+      },
+      after: {
+        url: "https://www.acme.com/api/v1/profile",
+        method: "GET",
+        domain: "www.acme.com",
+        root_domain: "acme.com",
+        status_code: 200,
+        page_title: "会员中心",
+        params: [
+          { name: "uid", location: "query" },
+          { name: "token", location: "header" },
+        ],
+      },
+    },
+    created_at: monitorISO(0.53),
   },
   {
     id: 37,
@@ -162,7 +252,20 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "POST https://api.acme.com/v2/export",
-    created_at: monitorISO(1.98),
+    detail: {
+      after: {
+        url: "https://api.acme.com/v2/export",
+        method: "POST",
+        domain: "api.acme.com",
+        root_domain: "acme.com",
+        status_code: 200,
+        params: [
+          { name: "format", location: "query" },
+          { name: "token", location: "header" },
+        ],
+      },
+    },
+    created_at: monitorISO(0.53),
   },
   {
     id: 30,
@@ -173,6 +276,15 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "cdn-2.acme.com",
+    detail: {
+      after: {
+        domain: "cdn-2.acme.com",
+        root_domain: "acme.com",
+        ip: "203.0.113.77",
+        record_type: "CNAME",
+        record_value: ["acme.cdn.example.net"],
+      },
+    },
     created_at: monitorISO(25.97),
   },
   {
@@ -184,7 +296,22 @@ const mockMonitorChanges: MonitorChange[] = [
     company_id: 1,
     company: "Acme Corp",
     label: "Acme 商家后台",
-    detail: { version: { before: "2.3.1", after: "2.4.0" } },
+    detail: {
+      before: {
+        app_name: "Acme 商家后台",
+        bundle_id: "com.acme.merchant",
+        category: "商务办公",
+        app_description: "商家订单与门店管理工具",
+        app_icp: "粤ICP备00000001号",
+      },
+      after: {
+        app_name: "Acme 商家后台",
+        bundle_id: "com.acme.merchant",
+        category: "商务办公",
+        app_description: "商家订单、门店与营销管理工具",
+        app_icp: "粤ICP备00000001号",
+      },
+    },
     created_at: monitorISO(25.97),
   },
 ];
@@ -207,6 +334,22 @@ function monitorCounts(days: number): MonitorChangeCounts {
     counts[change.change_type]++;
   }
   return counts;
+}
+
+function monitorTodayCounts(): { counts: MonitorChangeCounts; byType: Record<string, number> } {
+  const dayMs = 86400_000;
+  const offsetMs = 8 * 3600_000;
+  const start = Math.floor((monitorNow + offsetMs) / dayMs) * dayMs - offsetMs;
+  const counts: MonitorChangeCounts = { new: 0, gone: 0, changed: 0 };
+  const byType: Record<string, number> = {};
+  for (const change of mockMonitorChanges) {
+    if (Date.parse(change.created_at) < start) continue;
+    counts[change.change_type]++;
+    if (change.change_type === "new") {
+      byType[change.asset_type] = (byType[change.asset_type] ?? 0) + 1;
+    }
+  }
+  return { counts, byType };
 }
 
 
@@ -1311,12 +1454,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   // ── monitor ──
   if (path === "/monitor/overview") {
+    const today = monitorTodayCounts();
     const overview: MonitorOverview = {
       asset_total: 238,
       asset_counts: D.assetCounts,
       company_total: mockCompanies.length,
       runs_total: mockMonitorRuns.length,
       latest_run: mockMonitorRuns[0],
+      today: today.counts,
+      today_new_by_type: today.byType,
       last_24h: monitorCounts(1),
       last_7d: monitorCounts(7),
     };
@@ -1329,15 +1475,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/monitor/changes" && m === "GET") {
     const runID = Number(q.get("run_id") ?? 0);
+    const allRuns = q.get("all_runs") === "1" || q.get("all_runs") === "true";
+    const since = q.get("since") ? Date.parse(q.get("since") as string) : NaN;
+    const until = q.get("until") ? Date.parse(q.get("until") as string) : NaN;
     const companyID = Number(q.get("company_id") ?? 0);
     const changeType = q.get("change_type") ?? "";
     const assetType = q.get("asset_type") ?? "";
     const needle = (q.get("q") ?? "").trim().toLowerCase();
     const limit = Math.max(1, Math.min(200, Number(q.get("limit") ?? 50)));
     const offset = Math.max(0, Number(q.get("offset") ?? 0));
+    const effectiveRunID = runID || (!allRuns ? (mockMonitorRuns[0]?.id ?? 0) : 0);
     const list = mockMonitorChanges.filter(
       (change) =>
-        (!runID || change.run_id === runID) &&
+        (!effectiveRunID || change.run_id === effectiveRunID) &&
+        (Number.isNaN(since) || Date.parse(change.created_at) >= since) &&
+        (Number.isNaN(until) || Date.parse(change.created_at) < until) &&
         (!companyID || change.company_id === companyID) &&
         (!changeType || change.change_type === changeType) &&
         (!assetType || change.asset_type === assetType) &&

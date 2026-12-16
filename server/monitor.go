@@ -85,8 +85,22 @@ func (s *Server) monitorChanges(w http.ResponseWriter, r *http.Request) {
 	companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	since, err := parseMonitorTime(q.Get("since"))
+	if err != nil {
+		writeErr(w, 400, "无效的 since 时间: "+err.Error())
+		return
+	}
+	until, err := parseMonitorTime(q.Get("until"))
+	if err != nil {
+		writeErr(w, 400, "无效的 until 时间: "+err.Error())
+		return
+	}
+	allRuns := q.Get("all_runs") == "1" || q.Get("all_runs") == "true"
 	changes, total, err := ms.ListChanges(r.Context(), db.MonitorChangeFilter{
 		RunID:      runID,
+		AllRuns:    allRuns,
+		Since:      since,
+		Until:      until,
 		CompanyID:  companyID,
 		ChangeType: strings.TrimSpace(q.Get("change_type")),
 		AssetType:  strings.TrimSpace(q.Get("asset_type")),
@@ -99,6 +113,20 @@ func (s *Server) monitorChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"changes": changes, "total": total})
+}
+
+// parseMonitorTime accepts RFC3339 timestamps or YYYY-MM-DD dates (UTC midnight).
+func parseMonitorTime(raw string) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return &t, nil
+		}
+	}
+	return nil, errors.New(raw)
 }
 
 func (s *Server) monitorTrend(w http.ResponseWriter, r *http.Request) {

@@ -463,6 +463,9 @@ export const api = {
   monitorChanges: (q: MonitorChangeQuery = {}) => {
     const p = new URLSearchParams();
     if (q.run_id) p.set("run_id", String(q.run_id));
+    if (q.all_runs) p.set("all_runs", "1");
+    if (q.since) p.set("since", q.since);
+    if (q.until) p.set("until", q.until);
     if (q.company_id) p.set("company_id", String(q.company_id));
     if (q.change_type && q.change_type !== "all") p.set("change_type", q.change_type);
     if (q.asset_type && q.asset_type !== "all") p.set("asset_type", q.asset_type);

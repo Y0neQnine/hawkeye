@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -62,13 +63,15 @@ type MonitorChangeCounts struct {
 }
 
 type MonitorOverview struct {
-	AssetTotal   int                 `json:"asset_total"`
-	AssetCounts  map[string]int      `json:"asset_counts"`
-	CompanyTotal int                 `json:"company_total"`
-	RunsTotal    int                 `json:"runs_total"`
-	LatestRun    *MonitorRun         `json:"latest_run,omitempty"`
-	Last24h      MonitorChangeCounts `json:"last_24h"`
-	Last7d       MonitorChangeCounts `json:"last_7d"`
+	AssetTotal     int                 `json:"asset_total"`
+	AssetCounts    map[string]int      `json:"asset_counts"`
+	CompanyTotal   int                 `json:"company_total"`
+	RunsTotal      int                 `json:"runs_total"`
+	LatestRun      *MonitorRun         `json:"latest_run,omitempty"`
+	Today          MonitorChangeCounts `json:"today"`
+	TodayNewByType map[string]int      `json:"today_new_by_type"`
+	Last24h        MonitorChangeCounts `json:"last_24h"`
+	Last7d         MonitorChangeCounts `json:"last_7d"`
 }
 
 type MonitorTrendPoint struct {
@@ -80,6 +83,9 @@ type MonitorTrendPoint struct {
 
 type MonitorChangeFilter struct {
 	RunID      int64
+	AllRuns    bool // ignore RunID and aggregate every batch
+	Since      *time.Time
+	Until      *time.Time
 	CompanyID  int64
 	ChangeType string
 	AssetType  string
@@ -109,11 +115,13 @@ const monitorFingerprintSQL = `md5(concat_ws('|',
 const monitorLabelSQL = `coalesce(nullif(url,''), nullif(domain,''), nullif(app_name,''), nullif(ip,''), nullif(service_name,''), id::text)`
 
 // monitorAttrsSQL 抽出参与变更对比的稳定属性；变更记录里用它算字段级 diff，
-// 避免只看到"整行指纹变了"却不知道变的是什么。
+// 避免只看到"整行指纹变了"却不知道变的是什么。字段集合需覆盖
+// monitorFingerprintSQL 的全部业务列，否则指纹变化会对应不到任何字段差异。
 const monitorAttrsSQL = `jsonb_build_object(
 		'domain', coalesce(domain,''),
 		'root_domain', coalesce(root_domain,''),
 		'ip', coalesce(ip,''),
+		'c_segment', coalesce(c_segment::text,''),
 		'port', coalesce(port,0),
 		'url', coalesce(url,''),
 		'evidence_url', coalesce(evidence_url,''),
@@ -127,9 +135,14 @@ const monitorAttrsSQL = `jsonb_build_object(
 		'open_ports', coalesce(to_jsonb(open_ports),'[]'::jsonb),
 		'record_type', coalesce(record_type,''),
 		'record_value', coalesce(to_jsonb(record_value),'[]'::jsonb),
+		'bound_domains', coalesce(to_jsonb(bound_domains),'[]'::jsonb),
 		'bundle_id', coalesce(bundle_id,''),
 		'app_name', coalesce(app_name,''),
 		'category', coalesce(category,''),
+		'app_description', coalesce(app_description,''),
+		'app_icp', coalesce(app_icp,''),
+		'method', coalesce(method,''),
+		'params', coalesce(to_jsonb(params),'[]'::jsonb),
 		'icp', coalesce(icp,''),
 		'company_id', coalesce(company_id,0))`
 
@@ -183,7 +196,8 @@ func (s *MonitorStore) CreateSnapshot(ctx context.Context, trigger, source strin
 		prevID := prev.Int64
 		if _, err := tx.ExecContext(ctx, `INSERT INTO monitor_changes
 			(run_id, asset_id, change_type, asset_type, company_id, label, detail)
-			SELECT $1, c.asset_id, 'new', c.asset_type, c.company_id, c.label, '{}'::jsonb
+			SELECT $1, c.asset_id, 'new', c.asset_type, c.company_id, c.label,
+			       jsonb_build_object('after', c.attrs)
 			FROM monitor_snapshots c
 			LEFT JOIN monitor_snapshots p ON p.run_id = $2 AND p.asset_id = c.asset_id
 			WHERE c.run_id = $1 AND p.asset_id IS NULL`, runID, prevID); err != nil {
@@ -191,7 +205,8 @@ func (s *MonitorStore) CreateSnapshot(ctx context.Context, trigger, source strin
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO monitor_changes
 			(run_id, asset_id, change_type, asset_type, company_id, label, detail)
-			SELECT $1, p.asset_id, 'gone', p.asset_type, p.company_id, p.label, '{}'::jsonb
+			SELECT $1, p.asset_id, 'gone', p.asset_type, p.company_id, p.label,
+			       jsonb_build_object('before', p.attrs)
 			FROM monitor_snapshots p
 			LEFT JOIN monitor_snapshots c ON c.run_id = $1 AND c.asset_id = p.asset_id
 			WHERE p.run_id = $2 AND c.asset_id IS NULL`, runID, prevID); err != nil {
@@ -316,7 +331,7 @@ func (s *MonitorStore) ListRuns(ctx context.Context, limit, offset int) ([]Monit
 }
 
 func (s *MonitorStore) ListChanges(ctx context.Context, f MonitorChangeFilter) ([]MonitorChange, int, error) {
-	if f.RunID <= 0 {
+	if f.RunID <= 0 && !f.AllRuns {
 		latest, err := s.LatestRun(ctx)
 		if err != nil {
 			return nil, 0, err
@@ -333,11 +348,21 @@ func (s *MonitorStore) ListChanges(ctx context.Context, f MonitorChangeFilter) (
 		f.Offset = 0
 	}
 
-	where := `WHERE c.run_id = $1`
-	args := []any{f.RunID}
+	where := `WHERE true`
+	args := []any{}
+	if !f.AllRuns {
+		where = `WHERE c.run_id = $1`
+		args = append(args, f.RunID)
+	}
 	add := func(clause string, v any) {
 		args = append(args, v)
 		where += " AND " + clause
+	}
+	if f.Since != nil {
+		add("c.created_at >= $"+strconv.Itoa(len(args)+1), *f.Since)
+	}
+	if f.Until != nil {
+		add("c.created_at < $"+strconv.Itoa(len(args)+1), *f.Until)
 	}
 	if f.CompanyID > 0 {
 		add("c.company_id = $"+strconv.Itoa(len(args)+1), f.CompanyID)
@@ -382,7 +407,98 @@ func (s *MonitorStore) ListChanges(ctx context.Context, f MonitorChangeFilter) (
 		}
 		out = append(out, c)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := s.backfillMonitorAttrs(ctx, out); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// backfillMonitorAttrs fills the asset attribute snapshot for change rows
+// recorded before new/gone changes started storing attrs (detail was '{}').
+// Attributes come from the closest snapshot at or before the change's batch, so
+// they reflect the asset at change time rather than its current state.
+func (s *MonitorStore) backfillMonitorAttrs(ctx context.Context, changes []MonitorChange) error {
+	var ids []int64
+	seen := map[int64]bool{}
+	for i := range changes {
+		c := &changes[i]
+		if c.ChangeType != "new" && c.ChangeType != "gone" {
+			continue
+		}
+		key := "before"
+		if c.ChangeType == "new" {
+			key = "after"
+		}
+		if c.Detail != nil {
+			if _, ok := c.Detail[key]; ok {
+				continue
+			}
+		}
+		if c.ID > 0 && !seen[c.ID] {
+			seen[c.ID] = true
+			ids = append(ids, c.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "$" + strconv.Itoa(i+1)
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON (c.id) c.id, s.attrs
+		FROM monitor_changes c
+		JOIN LATERAL (
+			SELECT attrs FROM monitor_snapshots ms
+			WHERE ms.asset_id = c.asset_id AND ms.run_id <= c.run_id
+			ORDER BY ms.run_id DESC LIMIT 1
+		) s ON true
+		WHERE c.id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	attrsByID := make(map[int64]map[string]any, len(ids))
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		var attrs map[string]any
+		if json.Unmarshal(raw, &attrs) == nil && len(attrs) > 0 {
+			attrsByID[id] = attrs
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range changes {
+		c := &changes[i]
+		if c.ChangeType != "new" && c.ChangeType != "gone" {
+			continue
+		}
+		attrs, ok := attrsByID[c.ID]
+		if !ok {
+			continue
+		}
+		if c.Detail == nil {
+			c.Detail = map[string]any{}
+		}
+		if c.ChangeType == "new" {
+			if _, exists := c.Detail["after"]; !exists {
+				c.Detail["after"] = attrs
+			}
+		} else if _, exists := c.Detail["before"]; !exists {
+			c.Detail["before"] = attrs
+		}
+	}
+	return nil
 }
 
 // enrichMonitorDetail turns the stored before/after attribute snapshots into a
@@ -452,6 +568,36 @@ func (s *MonitorStore) Overview(ctx context.Context) (*MonitorOverview, error) {
 			FROM monitor_changes WHERE created_at >= now() - make_interval(days => $1)`, days).
 			Scan(&c.New, &c.Gone, &c.Changed)
 		return c, err
+	}
+	// "今日"按东八区自然日切分，避免服务器以 UTC 运行时把今天上午算到昨天。
+	const todayStartSQL = `date_trunc('day', now() AT TIME ZONE INTERVAL '+08:00') AT TIME ZONE INTERVAL '+08:00'`
+	if err := s.db.QueryRowContext(ctx, `SELECT
+		count(*) FILTER (WHERE change_type='new'),
+		count(*) FILTER (WHERE change_type='gone'),
+		count(*) FILTER (WHERE change_type='changed')
+		FROM monitor_changes WHERE created_at >= `+todayStartSQL).Scan(
+		&out.Today.New, &out.Today.Gone, &out.Today.Changed); err != nil {
+		return nil, err
+	}
+	out.TodayNewByType = map[string]int{}
+	byType, err := s.db.QueryContext(ctx, `SELECT asset_type, count(*)
+		FROM monitor_changes WHERE change_type='new' AND created_at >= `+todayStartSQL+`
+		GROUP BY asset_type`)
+	if err != nil {
+		return nil, err
+	}
+	for byType.Next() {
+		var typ string
+		var n int
+		if err := byType.Scan(&typ, &n); err != nil {
+			byType.Close()
+			return nil, err
+		}
+		out.TodayNewByType[typ] = n
+	}
+	byType.Close()
+	if err := byType.Err(); err != nil {
+		return nil, err
 	}
 	if out.Last24h, err = countSince(1); err != nil {
 		return nil, err
